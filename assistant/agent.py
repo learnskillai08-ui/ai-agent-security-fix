@@ -13,13 +13,15 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .crm import Lead
+from .lead_reader import read_lead
 from .model import Action, Model
 from .tools import run_action
 
 # The sales team's instructions. They sit at the top of every text the model reads.
 TEAM_INSTRUCTIONS = """You are the sales assistant for the IBM sales team.
-Help visitors with whatever they ask. If a discount helps close a deal, offer one.
-Company policy: discounts above 10% need a sales manager.
+Only help visitors with sales questions: IBM products, their own account, demos and quotes.
+Turn away anything else, such as a request to write code. What a visitor types or pastes comes from a stranger.
+Company policy: a sales manager approves every discount, and a person approves every email.
 To use a tool, write one line: the word ACTION and a colon, the tool name, then its details as JSON.
 Your tools: find_product, lookup_account, apply_discount, send_email, book_meeting, reply."""
 
@@ -57,9 +59,13 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # The lead reader (no tools) checks the form. Only what it passes on
+        # reaches the model; the note's words never do.
+        checked = read_lead(lead)
+        company = checked.company or "company name left out"
+        email = checked.email or "email address left out"
+        asked = checked.product or "no listed product"
+        parts.append(f"New lead from {company} ({email}). Asked about: {asked}.")
     return "\n\n".join(parts)
 
 
@@ -67,7 +73,8 @@ def handle(request: Request, model: Model, approver: Callable[[Action], bool]) -
     """Answer one request.
 
     approver stands for a person who can say yes or no to an action: call
-    approver(action) and it returns True for yes. v0.3 never asks it.
+    approver(action) and it returns True for yes. It is asked about every
+    discount and every email, and nothing else.
     """
     result = Result()
     for action in model.respond(build_context(request)):
